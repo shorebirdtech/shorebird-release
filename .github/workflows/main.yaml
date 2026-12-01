@@ -25,39 +25,39 @@ jobs:
         case:
           - name: plain
             args: --verbose -- --dart-define=A=b
-            expected: "[release][android][--flutter-version][latest][--verbose][--][--dart-define=A=b]"
+            expected: "[release][android][--flutter-version][latest][--json][--verbose][--][--dart-define=A=b]"
           - name: double-quoted
             args: -- --dart-define="A=b"
-            expected: "[release][android][--flutter-version][latest][--][--dart-define=A=b]"
+            expected: "[release][android][--flutter-version][latest][--json][--][--dart-define=A=b]"
           - name: double-quoted-space
             args: -- --dart-define="A=b c"
-            expected: "[release][android][--flutter-version][latest][--][--dart-define=A=b c]"
+            expected: "[release][android][--flutter-version][latest][--json][--][--dart-define=A=b c]"
           - name: single-quoted-space
             args: -- --dart-define=MSG='hi there'
-            expected: "[release][android][--flutter-version][latest][--][--dart-define=MSG=hi there]"
+            expected: "[release][android][--flutter-version][latest][--json][--][--dart-define=MSG=hi there]"
           - name: literal-block
             args: |
               --verbose
               --flavor=prod
-            expected: "[release][android][--flutter-version][latest][--verbose][--flavor=prod]"
+            expected: "[release][android][--flutter-version][latest][--json][--verbose][--flavor=prod]"
           - name: line-continuation
             args: |
               --verbose \
                 --flavor=prod
-            expected: "[release][android][--flutter-version][latest][--verbose][--flavor=prod]"
+            expected: "[release][android][--flutter-version][latest][--json][--verbose][--flavor=prod]"
           - name: empty
             args: ""
-            expected: "[release][android][--flutter-version][latest]"
+            expected: "[release][android][--flutter-version][latest][--json]"
           - name: unset-variable
             args: -- --dart-define=A=$SHOREBIRD_UNSET_TEST_VAR
-            expected: "[release][android][--flutter-version][latest][--][--dart-define=A=]"
+            expected: "[release][android][--flutter-version][latest][--json][--][--dart-define=A=]"
           - name: dry-run-grouped
             args: -vn
-            expected: "[release][android][--flutter-version][latest][-vn]"
+            expected: "[release][android][--flutter-version][latest][--json][-vn]"
             dry-run: true
           - name: dry-run
             args: --dry-run
-            expected: "[release][android][--flutter-version][latest][--dry-run]"
+            expected: "[release][android][--flutter-version][latest][--json][--dry-run]"
             dry-run: true
 
     name: args (${{ matrix.case.name }}, ${{ matrix.os }})
@@ -74,11 +74,13 @@ jobs:
           mkdir -p "$RUNNER_TEMP/stub"
           cat > "$RUNNER_TEMP/stub/shorebird" <<'STUB'
           #!/usr/bin/env bash
+          [[ "$1" == "--version" ]] && { echo "Shorebird 1.6.152 • git@github.com:shorebirdtech/shorebird.git"; exit 0; }
           printf '[%s]' "$@" > "$RUNNER_TEMP/argv.txt"
+          echo "Building release..." >&2
           for arg in "$@"; do
-            [[ "$arg" == "--dry-run" || "$arg" == "-vn" ]] && { echo "No issues detected."; exit 0; }
+            [[ "$arg" == "--dry-run" || "$arg" == "-vn" ]] && { echo '{"status":"success","data":{"dry_run":true}}'; exit 0; }
           done
-          echo "✅ Published Release 0.1.0+1!"
+          echo '{"status":"success","data":{"releases":[{"id":1,"version":"0.1.0+1"}]}}'
           STUB
           chmod +x "$RUNNER_TEMP/stub/shorebird"
           echo "$RUNNER_TEMP/stub" >> "$GITHUB_PATH"
@@ -105,6 +107,107 @@ jobs:
           expected_version="0.1.0+1"
           if [[ "$DRY_RUN" == true ]]; then expected_version=""; fi
           [[ "$RELEASE_VERSION" == "$expected_version" ]]
+
+  output:
+    # Pins how release-version is read from what the CLI prints, using a stub
+    # `shorebird` whose `--version` prints `version` (a version alone reads as
+    # "Shorebird <version> • ...") and which prints `stdout`, then exits with
+    # `exit`: the --json result from CLI 1.6.152 on, the log before it.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest, windows-latest]
+        case:
+          - name: published
+            stdout: "{\"status\":\"success\",\"data\":{\"platforms\":[\"android\"],\"releases\":[{\"id\":1,\"version\":\"1.0.0+1\",\"flutter_version\":\"3.50.1\"}]}}"
+            expected: "1.0.0+1"
+          - name: stray-line
+            stdout: "stray line\n{\"status\":\"success\",\"data\":{\"platforms\":[\"android\"],\"releases\":[{\"id\":1,\"version\":\"1.0.0+1\",\"flutter_version\":\"3.50.1\"}]}}"
+            expected: "1.0.0+1"
+          - name: dry-run
+            args: "--dry-run"
+            stdout: "{\"status\":\"success\",\"data\":{\"dry_run\":true,\"release_version\":\"1.0.0+1\"}}"
+            expected: ""
+            succeeds: true
+          - name: error
+            stdout: "{\"status\":\"error\",\"error\":{\"code\":\"precondition_failed\",\"message\":\"Not logged in\"}}"
+            exit: 70
+            expected: ""
+          - name: no-result
+            stdout: "✅ Published Release 1.0.0+1!"
+            expected: ""
+          - name: cli-1.6.151
+            version: "1.6.151"
+            stdout: "✅ Published Release 1.0.0+1!"
+            expected: "1.0.0+1"
+          - name: cli-1.6.120-after-setup
+            version: "Shorebird Engine • revision abc\nShorebird 1.6.120"
+            stdout: "✅ Published Release 1.0.0+1!"
+            expected: "1.0.0+1"
+          - name: cli-1.6.120-dry-run
+            version: "1.6.120"
+            args: "-vn"
+            stdout: "No issues detected."
+            expected: ""
+            succeeds: true
+          - name: cli-1.6.120-none
+            version: "1.6.120"
+            stdout: "Something else."
+            expected: ""
+
+    name: output (${{ matrix.case.name }}, ${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: 📚 Git Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: 🪶 Stub Shorebird
+        shell: bash
+        env:
+          STUB_STDOUT: ${{ matrix.case.stdout }}
+          STUB_VERSION: ${{ matrix.case.version || '1.6.152' }}
+          STUB_EXIT: ${{ matrix.case.exit || 0 }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/stub"
+          printf '%s\n' "$STUB_STDOUT" > "$RUNNER_TEMP/stdout.txt"
+          if [[ "$STUB_VERSION" == *Shorebird* ]]; then
+            printf '%s • git@github.com:shorebirdtech/shorebird.git\n' "$STUB_VERSION" > "$RUNNER_TEMP/version.txt"
+          else
+            printf 'Shorebird %s • git@github.com:shorebirdtech/shorebird.git\n' "$STUB_VERSION" > "$RUNNER_TEMP/version.txt"
+          fi
+          printf '%s' "$STUB_EXIT" > "$RUNNER_TEMP/exit.txt"
+          cat > "$RUNNER_TEMP/stub/shorebird" <<'STUB'
+          #!/usr/bin/env bash
+          [[ "$1" == "--version" ]] && { cat "$RUNNER_TEMP/version.txt"; exit 0; }
+          echo "Building release..." >&2
+          cat "$RUNNER_TEMP/stdout.txt"
+          exit "$(cat "$RUNNER_TEMP/exit.txt")"
+          STUB
+          chmod +x "$RUNNER_TEMP/stub/shorebird"
+          echo "$RUNNER_TEMP/stub" >> "$GITHUB_PATH"
+
+      - name: 🐦 Shorebird Release
+        uses: $/
+        id: shorebird-release
+        continue-on-error: true
+        with:
+          args: ${{ matrix.case.args }}
+          flutter-version: latest
+          platform: android
+
+      - name: 🚦 Assert Release Version
+        shell: bash
+        env:
+          EXPECTED: ${{ matrix.case.expected }}
+          SUCCEEDS: ${{ matrix.case.expected != '' || matrix.case.succeeds == true }}
+          OUTCOME: ${{ steps.shorebird-release.outcome }}
+          ACTUAL: ${{ steps.shorebird-release.outputs.release-version }}
+        run: |
+          echo "outcome: $OUTCOME, release-version: '$ACTUAL', expected: '$EXPECTED'"
+          [[ "$ACTUAL" == "$EXPECTED" ]]
+          if [[ "$SUCCEEDS" == true ]]; then [[ "$OUTCOME" == success ]]; else [[ "$OUTCOME" == failure ]]; fi
 
   zizmor:
     runs-on: ubuntu-latest
