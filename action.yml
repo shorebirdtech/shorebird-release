@@ -55,31 +55,35 @@ runs:
         SHOREBIRD_ACTION_ARGS="${SHOREBIRD_ACTION_ARGS//$'\n'/ }"
         eval "set -- $SHOREBIRD_ACTION_ARGS"
 
-        # From CLI 1.6.125 (shorebird#3916), `--json` makes stdout one JSON
-        # result and sends the log to stderr. Older CLIs don't print that
-        # result, so for them the release version is read from the log as
-        # before.
+        # `--json` makes stdout one JSON result and sends the log to stderr
+        # (shorebird#3916). It's used from CLI 1.6.152, the first that also
+        # keeps `--verbose` under `--json` (shorebird#4570). Older CLIs, which
+        # the servers still accept, and runners without jq keep reading the
+        # log. The version line may follow setup output, so it's matched on
+        # any line.
         read -r SB_MAJOR SB_MINOR SB_PATCH <<< "$(shorebird --version | tr -d '\r' \
-          | sed -nE '1s/^Shorebird ([0-9]+)\.([0-9]+)\.([0-9]+).*/\1 \2 \3/p')" || true
-        JSON=true
-        if [[ -n "$SB_MAJOR" ]] && (( SB_MAJOR == 1 && (SB_MINOR < 6 || (SB_MINOR == 6 && SB_PATCH < 125)) )); then
-          JSON=false
+          | sed -nE 's/^Shorebird ([0-9]+)\.([0-9]+)\.([0-9]+)( .*)?$/\1 \2 \3/p' | head -n1)" || true
+        JSON=false
+        if [[ -n "$SB_MAJOR" ]] && (( SB_MAJOR > 1 || (SB_MAJOR == 1 && (SB_MINOR > 6 || (SB_MINOR == 6 && SB_PATCH >= 152))) )); then
+          if command -v jq > /dev/null; then
+            JSON=true
+          else
+            echo "::warning::Install jq on this runner so the action can read the Shorebird CLI's --json result instead of its log."
+          fi
         fi
 
         if [[ "$JSON" == true ]]; then
-          if ! command -v jq > /dev/null; then
-            echo "::error::jq is required to read the Shorebird CLI's --json result. GitHub-hosted runners have it; install it on self-hosted ones."
-            exit 1
-          fi
-
           # Before "$@", so it stays ahead of a `--` that starts Flutter's args.
-          RESULT="$RUNNER_TEMP/shorebird-release.json"
+          STDOUT="$RUNNER_TEMP/shorebird-release.out"
           STATUS=0
           shorebird release "$SHOREBIRD_ACTION_PLATFORM" \
             --flutter-version "$SHOREBIRD_ACTION_FLUTTER_VERSION" \
             --json \
             "$@" \
-            > "$RESULT" || STATUS=$?
+            > "$STDOUT" || STATUS=$?
+          # The result is the last line of stdout.
+          RESULT="$RUNNER_TEMP/shorebird-release.json"
+          tail -n 1 "$STDOUT" | tr -d '\r' > "$RESULT"
           cat "$RESULT"
 
           if ! jq -e 'type == "object" and has("status")' "$RESULT" > /dev/null 2>&1; then
@@ -93,13 +97,12 @@ runs:
           field() { jq -r "$1 // empty" "$RESULT" | tr -d '\r'; }
 
           if [[ "$STATUS" -ne 0 ]]; then
-            # The CLI prints its error only into the result under --json.
+            # Some errors reach the result alone under --json, so it's
+            # annotated from there.
             MESSAGE="$(field .error.message)"
             MESSAGE="${MESSAGE//'%'/%25}"
             MESSAGE="${MESSAGE//$'\n'/%0A}"
             echo "::error::${MESSAGE:-shorebird release failed with exit code $STATUS.}"
-            HINT="$(field .error.hint)"
-            [[ -n "$HINT" ]] && echo "$HINT"
             exit "$STATUS"
           fi
 
@@ -110,9 +113,10 @@ runs:
 
           # The action releases one platform, so the result holds one release.
           RELEASE_VERSION="$(field '.data.releases[0].version')"
+          [[ -n "$RELEASE_VERSION" ]] && echo "✅ Published Release $RELEASE_VERSION!"
         else
-          # --dry-run validates without publishing, so there's no release
-          # version to report. Flags after `--` go to Flutter, not shorebird.
+          # --dry-run validates without publishing, so there's nothing to
+          # report. Flags after `--` go to Flutter, not shorebird.
           DRY_RUN=false
           for arg in "$@"; do
             [[ "$arg" == "--" ]] && break
@@ -131,11 +135,11 @@ runs:
             exit 0
           fi
 
-          # "✅ Published Release 1.0.0+1!", as CLIs before 1.6.125 print it.
+          # "✅ Published Release 1.0.0+1!"
           GREP_MATCH="$(grep -m1 -Ei "Published Release (.*)" "$LOG" || true)"
           RELEASE_VERSION=""
           if [[ -n "$GREP_MATCH" ]]; then
-            RELEASE_VERSION="$(echo "$GREP_MATCH" | sed -E 's/^.+ Published Release (.*)\!$/\1/')"
+            RELEASE_VERSION="$(echo "$GREP_MATCH" | tr -d '\r' | sed -E 's/^.+ Published Release (.*)\!$/\1/')"
           fi
         fi
 

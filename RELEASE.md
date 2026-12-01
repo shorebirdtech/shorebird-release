@@ -6,7 +6,7 @@ Users reference this action as `@v1`, a tag we move to each new v1.x.y. Moving i
 
 This action is in maintenance mode. It's a thin wrapper around the [Shorebird CLI](https://github.com/shorebirdtech/shorebird), which any workflow can also run directly, so it isn't getting new features or a v2. It is kept working: CI stays green and [zizmor](https://github.com/zizmorcore/zizmor)-clean, real bugs get fixed, and fixes get released rather than left on `main`.
 
-A fix must not change behavior that existing `@v1` workflows rely on. That includes how `args` is split and expanded: workflows pass things like `$HOME/...` in `args`, so shell expansion there has to keep working. The `args` job in `.github/workflows/main.yaml` pins that behavior to v1.0.0's; a change that needs one of its expected values changed breaks `@v1` workflows.
+A fix must not change behavior that existing `@v1` workflows rely on. That includes how `args` is split and expanded: workflows pass things like `$HOME/...` in `args`, so shell expansion there has to keep working. The `args` job in `.github/workflows/main.yaml` pins that behavior to v1.0.0's; a change that needs one of its expected values changed breaks `@v1` workflows. The exception is a flag the action adds itself, such as `--json`, which changes how the action reads the CLI's output but not how `args` is split.
 
 ## Steps
 
