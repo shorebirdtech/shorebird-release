@@ -113,7 +113,11 @@ jobs:
         with:
           persist-credentials: false
       - name: 🔒 zizmor
-        run: pipx run zizmor==1.30.1 --offline --config .github/zizmor.yml .
+        env:
+          # Online audits (known-vulnerable or impostor action refs) query
+          # the GitHub API; the workflow-level token is read-only.
+          GH_TOKEN: ${{ github.token }}
+        run: pipx run zizmor==1.33.1 --config .github/zizmor.yml .
 
   e2e:
     # Signs in with GitHub Actions OIDC as the `shorebird-release-e2e` service
