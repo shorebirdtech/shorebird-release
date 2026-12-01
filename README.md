@@ -64,3 +64,7 @@ The action takes the following inputs:
 The actions outputs the following:
 
 - `release-version`: The version of the release that was successfully created. Empty when `args` includes `--dry-run`.
+
+## Requirements
+
+With Shorebird CLI 1.6.125 or newer, the action reads the release version from `shorebird release --json`, which needs `jq` on the runner. GitHub-hosted runners have it. Older CLIs are read as before, without `jq`.

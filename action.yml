@@ -55,30 +55,91 @@ runs:
         SHOREBIRD_ACTION_ARGS="${SHOREBIRD_ACTION_ARGS//$'\n'/ }"
         eval "set -- $SHOREBIRD_ACTION_ARGS"
 
-        # --dry-run validates without publishing, so there's no release
-        # version to report. Flags after `--` go to Flutter, not shorebird.
-        DRY_RUN=false
-        for arg in "$@"; do
-          [[ "$arg" == "--" ]] && break
-          # -n may be grouped with other short flags, e.g. -vn.
-          [[ "$arg" == "--dry-run" || "$arg" =~ ^-[A-Za-z]*n[A-Za-z]*$ ]] && DRY_RUN=true
-        done
-
-        LOG="$RUNNER_TEMP/shorebird-release.log"
-        shorebird release "$SHOREBIRD_ACTION_PLATFORM" \
-          --flutter-version "$SHOREBIRD_ACTION_FLUTTER_VERSION" \
-          "$@" \
-          | tee "$LOG"
-
-        if [[ "$DRY_RUN" == true ]]; then
-          echo "Dry run succeeded; no release was published."
-          exit 0
+        # From CLI 1.6.125 (shorebird#3916), `--json` makes stdout one JSON
+        # result and sends the log to stderr. Older CLIs don't print that
+        # result, so for them the release version is read from the log as
+        # before.
+        read -r SB_MAJOR SB_MINOR SB_PATCH <<< "$(shorebird --version | tr -d '\r' \
+          | sed -nE '1s/^Shorebird ([0-9]+)\.([0-9]+)\.([0-9]+).*/\1 \2 \3/p')" || true
+        JSON=true
+        if [[ -n "$SB_MAJOR" ]] && (( SB_MAJOR == 1 && (SB_MINOR < 6 || (SB_MINOR == 6 && SB_PATCH < 125)) )); then
+          JSON=false
         fi
 
-        GREP_MATCH="$(grep -m1 -Ei "Published Release (.*)" "$LOG" || true)"
-        if [[ -n "$GREP_MATCH" ]]; then
-          # Strip the non-version-number characters from the line
-          RELEASE_VERSION="$(echo "$GREP_MATCH" | sed -E 's/^.+ Published Release (.*)\!$/\1/')"
+        if [[ "$JSON" == true ]]; then
+          if ! command -v jq > /dev/null; then
+            echo "::error::jq is required to read the Shorebird CLI's --json result. GitHub-hosted runners have it; install it on self-hosted ones."
+            exit 1
+          fi
+
+          # Before "$@", so it stays ahead of a `--` that starts Flutter's args.
+          RESULT="$RUNNER_TEMP/shorebird-release.json"
+          STATUS=0
+          shorebird release "$SHOREBIRD_ACTION_PLATFORM" \
+            --flutter-version "$SHOREBIRD_ACTION_FLUTTER_VERSION" \
+            --json \
+            "$@" \
+            > "$RESULT" || STATUS=$?
+          cat "$RESULT"
+
+          if ! jq -e 'type == "object" and has("status")' "$RESULT" > /dev/null 2>&1; then
+            # A failure that printed no result has said why in the log.
+            [[ "$STATUS" -ne 0 ]] && exit "$STATUS"
+            echo "::error::shorebird release printed no --json result."
+            exit 1
+          fi
+          # `// empty` prints nothing for a missing field; tr drops the \r
+          # that jq on Windows may add.
+          field() { jq -r "$1 // empty" "$RESULT" | tr -d '\r'; }
+
+          if [[ "$STATUS" -ne 0 ]]; then
+            # The CLI prints its error only into the result under --json.
+            MESSAGE="$(field .error.message)"
+            MESSAGE="${MESSAGE//'%'/%25}"
+            MESSAGE="${MESSAGE//$'\n'/%0A}"
+            echo "::error::${MESSAGE:-shorebird release failed with exit code $STATUS.}"
+            HINT="$(field .error.hint)"
+            [[ -n "$HINT" ]] && echo "$HINT"
+            exit "$STATUS"
+          fi
+
+          if [[ "$(field .data.dry_run)" == true ]]; then
+            echo "Dry run succeeded; no release was published."
+            exit 0
+          fi
+
+          # The action releases one platform, so the result holds one release.
+          RELEASE_VERSION="$(field '.data.releases[0].version')"
+        else
+          # --dry-run validates without publishing, so there's no release
+          # version to report. Flags after `--` go to Flutter, not shorebird.
+          DRY_RUN=false
+          for arg in "$@"; do
+            [[ "$arg" == "--" ]] && break
+            # -n may be grouped with other short flags, e.g. -vn.
+            [[ "$arg" == "--dry-run" || "$arg" =~ ^-[A-Za-z]*n[A-Za-z]*$ ]] && DRY_RUN=true
+          done
+
+          LOG="$RUNNER_TEMP/shorebird-release.log"
+          shorebird release "$SHOREBIRD_ACTION_PLATFORM" \
+            --flutter-version "$SHOREBIRD_ACTION_FLUTTER_VERSION" \
+            "$@" \
+            | tee "$LOG"
+
+          if [[ "$DRY_RUN" == true ]]; then
+            echo "Dry run succeeded; no release was published."
+            exit 0
+          fi
+
+          # "✅ Published Release 1.0.0+1!", as CLIs before 1.6.125 print it.
+          GREP_MATCH="$(grep -m1 -Ei "Published Release (.*)" "$LOG" || true)"
+          RELEASE_VERSION=""
+          if [[ -n "$GREP_MATCH" ]]; then
+            RELEASE_VERSION="$(echo "$GREP_MATCH" | sed -E 's/^.+ Published Release (.*)\!$/\1/')"
+          fi
+        fi
+
+        if [[ -n "$RELEASE_VERSION" ]]; then
           echo "release-version=$RELEASE_VERSION" >> "$GITHUB_OUTPUT"
         else
           echo "Failed to create release"
