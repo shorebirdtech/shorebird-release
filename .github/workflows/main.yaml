@@ -246,7 +246,7 @@ jobs:
           persist-credentials: false
 
       - name: 🐦 Setup Shorebird
-        uses: shorebirdtech/setup-shorebird@8b1059ddb56a926f0146edf4133cc647775c162f # v1.4.1
+        uses: shorebirdtech/setup-shorebird@2735756df02d15fa193960618e941c3d2f22d867 # v1.5.0
 
       - name: 🎯 Set up Shorebird's Flutter
         # `flutter create` pins the app to its own Dart (sdk: ^<version>).
